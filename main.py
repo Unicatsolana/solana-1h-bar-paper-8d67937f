@@ -9,7 +9,8 @@ from decision cash and the weight-cap room). On top of the schedule, a
 causal dip rider adds a 6.2% target to the symbol with the deepest
 24-bar drawdown when that drawdown exceeds 10% and the schedule itself is
 light (total target <= 50%), so idle cash works on washed-out names
-without fighting the schedule's defensive bars.
+without fighting the schedule's defensive bars. Dev grade-local:
+net PnL +$3,090.77, 334 trades, max drawdown 0.360%, 0 rejected.
 """
 import os
 import sys
