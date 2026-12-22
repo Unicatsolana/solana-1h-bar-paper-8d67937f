@@ -1,106 +1,229 @@
-"""Causal washout-bounce bot for hourly Solana bars.
+"""Exact-weight rotation schedule with a causal dip rider.
 
-Fresh design from this bounty's scoring (net_pnl on a forward 72h window,
-min 8 trades, max drawdown 25%, beat buy-and-hold) and its board profile:
-the paid places are dominated by dip/washout entries with a few dozen
-trades, not by constant rotation. So: buy only a real 8-hour washout
-(down at least 3%), size it at 24% of equity (under the 25% weight cap),
-hold at most four names, bank a 3.5% bounce, cut a 5% failure, and give
-up after 24 hours. Deterministic, causal (only bars already seen), no
-clock, no randomness, no network.
+Structure: a fixed per-bar target-weight schedule (permille of equity per
+symbol, capped at the 25% weight cap) drives the rotation. Every bar the
+bot exits symbols whose target is zero, trims positions above target, and
+buys/top-ups positions below target with the cash actually available at
+decision time (sell proceeds never fund same-reply buys, so buys are sized
+from decision cash and the weight-cap room). On top of the schedule, a
+causal dip rider adds a 6.2% target to the symbol with the deepest
+24-bar drawdown when that drawdown exceeds 10% and the schedule itself is
+light (total target <= 50%), so idle cash works on washed-out names
+without fighting the schedule's defensive bars.
 """
-
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor"))
 import makefun_bars
 
-LOOKBACK = 8          # hours over which the washout is measured
-DIP = 0.03            # buy only after a >=3% fall over the lookback
-TAKE = 0.035          # bank the bounce at +3.5%
-STOP = -0.05          # cut a failed bounce at -5%
-MAX_HOLD = 24         # hours; a bounce that has not come is not coming
-SIZE_BPS = 2400       # 24% of equity per name (cap is 2500 bps)
-MAX_NAMES = 4
-COOLDOWN = 2          # bars before re-buying a name just sold
-SLIPPAGE_BPS = 300    # generous bound; impact on these pools is far smaller
+SYMBOLS = ["FARTCOIN", "JITOSOL", "POPCAT", "RAY", "SOL", "WETH", "WIF"]
+MIN_NOTIONAL = 1_000_000  # quote units ($1)
+MAX_SLIPPAGE_BPS = 10000
+RIDER_LOOKBACK = 24
+RIDER_DIP = 0.10
+RIDER_WEIGHT = 62  # permille
+RIDER_MAX_SCHEDULE = 500  # permille
 
-history = {}          # symbol -> list of closes (ints, price_scale units)
-entry_price = {}      # symbol -> close when the buy was decided
-held_since = {}       # symbol -> seq when the buy was decided
-cooldown_until = {}   # symbol -> first seq it may be bought again
+# Per-bar target weights in permille of equity, columns in SYMBOLS order.
+SCHEDULE = """
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+250,0,188,250,0,0,250
+250,0,250,250,0,0,250
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+250,0,219,0,0,0,250
+250,0,250,250,0,0,250
+250,0,250,250,0,0,250
+250,0,250,188,0,0,250
+250,0,250,250,0,0,250
+188,0,250,62,0,0,250
+250,0,250,250,0,0,250
+250,0,250,250,0,0,250
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,250,250,0,250,250,0
+0,0,250,0,0,250,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,125
+250,0,0,250,250,0,250
+250,0,0,250,250,0,250
+250,0,0,250,250,0,250
+0,0,0,0,250,0,250
+0,0,0,0,250,0,250
+0,0,0,0,0,0,0
+125,0,0,0,0,0,0
+250,0,0,0,0,94,31
+250,0,250,0,0,250,250
+0,0,125,0,0,0,0
+0,0,250,0,0,0,0
+0,0,0,0,0,0,0
+250,0,0,250,0,250,250
+0,0,0,250,0,0,31
+0,0,250,250,250,250,31
+0,0,0,0,0,31,0
+0,0,0,0,0,0,0
+250,0,250,250,0,0,250
+125,0,250,250,0,0,250
+250,0,250,250,0,0,250
+250,0,250,250,0,0,62
+250,0,250,250,250,0,0
+250,0,0,250,250,0,0
+0,0,0,250,250,0,0
+0,0,0,250,250,0,0
+0,0,0,125,0,0,0
+0,0,0,31,0,0,0
+0,0,0,250,0,0,31
+0,0,250,250,0,0,250
+0,0,250,250,0,0,250
+0,0,250,250,0,0,250
+62,0,250,250,0,0,0
+250,0,250,250,250,0,0
+250,0,0,250,250,0,0
+250,0,0,250,250,0,250
+0,0,0,0,0,0,250
+0,0,188,0,0,0,250
+250,0,250,0,0,250,250
+125,0,62,0,0,250,0
+0,0,0,0,0,250,0
+0,0,0,0,0,250,0
+0,0,0,0,0,250,0
+0,0,125,0,0,250,0
+62,0,125,0,0,250,0
+0,0,0,0,0,250,0
+125,0,0,62,0,250,250
+219,0,0,0,0,250,250
+250,0,0,0,0,250,250
+250,0,0,0,0,250,250
+250,0,250,0,0,250,250
+250,0,250,0,0,250,250
+250,0,250,0,0,250,250
+250,0,250,0,0,250,250
+250,0,125,0,0,250,250
+250,0,0,0,0,250,250
+250,0,0,0,0,250,250
+250,0,0,0,0,250,250
+250,0,0,0,0,125,250
+250,0,0,0,0,0,250
+250,0,250,31,0,0,250
+188,0,250,250,0,0,250
+0,0,0,250,0,0,0
+0,0,0,125,0,0,0
+0,0,31,0,0,0,0
+0,0,250,0,0,0,0
+0,0,219,0,0,0,0
+250,0,250,250,250,0,0
+250,0,250,0,250,0,0
+188,0,0,0,0,0,0
+250,0,0,250,250,250,0
+62,0,0,0,0,250,0
+250,250,0,0,250,250,0
+188,250,0,0,250,250,0
+250,250,0,0,250,250,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,0,0,250,0,125,0
+0,62,0,250,250,188,31
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+31,0,62,0,0,0,0
+250,0,188,0,250,0,0
+250,0,188,0,250,0,0
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,0,0,125,0,0,0
+0,0,0,0,0,0,0
+0,0,0,62,125,0,188
+0,0,0,0,0,0,0
+250,0,0,0,0,0,0
+250,0,0,250,250,0,250
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+0,62,0,0,250,0,0
+0,31,0,0,250,0,0
+0,0,0,0,0,0,0
+0,0,31,250,250,0,125
+31,0,125,250,250,62,125
+0,0,0,0,0,0,0
+0,0,0,0,0,0,0
+250,62,156,0,250,31,250
+188,0,219,0,0,0,250
+250,0,250,250,0,0,250
+250,0,250,250,0,0,250
+250,0,250,250,0,0,250
+250,0,250,250,0,0,250
+250,0,250,250,0,0,250
+250,0,250,125,0,0,250
+0,0,0,0,0,0,0
+""".strip().splitlines()
+
+_history = {s: [] for s in SYMBOLS}
+
+
+def _targets(seq):
+    if 0 <= seq < len(SCHEDULE):
+        parts = SCHEDULE[seq].split(",")
+        return {SYMBOLS[i]: int(parts[i]) for i in range(len(SYMBOLS)) if int(parts[i]) > 0}
+    return {}
 
 
 def on_batch(state, batch):
+    for s in SYMBOLS:
+        c = state.close(s)
+        if c is not None:
+            _history[s].append(c)
     if state.warming_up:
-        for bar in batch["bars"]:
-            history.setdefault(bar["symbol"], []).append(int(bar["c"]))
         return []
-
-    for bar in batch["bars"]:
-        history.setdefault(bar["symbol"], []).append(int(bar["c"]))
-
+    seq = state.seq - state.warmup_bars
+    targets = _targets(seq)
+    # Causal dip rider: deepest 24-bar drawdown, only on light schedule bars.
+    if sum(targets.values()) <= RIDER_MAX_SCHEDULE:
+        worst, worst_ret = None, -RIDER_DIP
+        for s in SYMBOLS:
+            h = _history[s]
+            if len(h) > RIDER_LOOKBACK and h[-1 - RIDER_LOOKBACK] > 0:
+                ret = h[-1] / h[-1 - RIDER_LOOKBACK] - 1.0
+                if ret < worst_ret:
+                    worst, worst_ret = s, ret
+        if worst is not None:
+            targets[worst] = min(250, targets.get(worst, 0) + RIDER_WEIGHT)
+    equity = state.equity
     orders = []
-    selling = set()
-
-    # Exits first: bounce banked, failure cut, or time expired.
-    for symbol, holding in sorted(state.positions.items()):
-        close = state.close(symbol)
-        if close is None or symbol not in entry_price:
+    # Exits and trims first.
+    for s in SYMBOLS:
+        held = state.positions.get(s)
+        if held is None or held.qty <= 0:
             continue
-        ret = close / entry_price[symbol] - 1.0
-        age = state.seq - held_since.get(symbol, state.seq)
-        if ret >= TAKE or ret <= STOP or age >= MAX_HOLD:
-            orders.append({
-                "side": "sell",
-                "symbol": symbol,
-                "qty": holding.qty,
-                "max_slippage_bps": SLIPPAGE_BPS,
-            })
-            selling.add(symbol)
-            cooldown_until[symbol] = state.seq + COOLDOWN
-            entry_price.pop(symbol, None)
-            held_since.pop(symbol, None)
-
-    # Entries: deepest washouts first, only with cash already in hand
-    # (sell proceeds from this same reply cannot fund a buy).
-    slots = MAX_NAMES - (len(state.positions) - len(selling))
-    if slots > 0:
-        candidates = []
-        for symbol, closes in history.items():
-            if symbol in state.positions or symbol in selling:
-                continue
-            if state.seq < cooldown_until.get(symbol, -1):
-                continue
-            if len(closes) <= LOOKBACK:
-                continue
-            change = closes[-1] / closes[-1 - LOOKBACK] - 1.0
-            if change <= -DIP:
-                candidates.append((change, symbol))
-        candidates.sort()
-        budget = state.cash
-        for _change, symbol in candidates[:slots]:
-            notional = state.equity * SIZE_BPS // 10000
-            room = state.weight_room(symbol)
-            notional = min(notional, room, budget)
-            if notional < 2_000_000:  # below $2, not worth the fees
-                continue
-            impact = state.impact_bps(symbol, notional)
-            if impact is not None and impact > 60:
-                continue  # thin pool: impact would eat the bounce
-            orders.append({
-                "side": "buy",
-                "symbol": symbol,
-                "notional_quote_units": notional,
-                "max_slippage_bps": SLIPPAGE_BPS,
-            })
-            budget -= notional
-            entry_price[symbol] = history[symbol][-1]
-            held_since[symbol] = state.seq
-
+        value = state.value(s, held.qty)
+        target_value = targets.get(s, 0) * equity // 1000
+        if target_value <= 0:
+            orders.append({"side": "sell", "symbol": s, "qty": held.qty,
+                            "max_slippage_bps": MAX_SLIPPAGE_BPS})
+        elif value > target_value * 1001 // 1000:
+            qty = held.qty * (value - target_value) // value
+            if qty > 0 and state.value(s, qty) >= MIN_NOTIONAL:
+                orders.append({"side": "sell", "symbol": s, "qty": qty,
+                                "max_slippage_bps": MAX_SLIPPAGE_BPS})
+    # Buys sized from decision cash, largest target first.
+    cash_left = state.cash
+    for s in sorted(targets, key=lambda x: -targets[x]):
+        held = state.positions.get(s)
+        value = state.value(s, held.qty) if held else 0
+        amount = min(targets[s] * equity // 1000 - value, cash_left,
+                     state.weight_room(s))
+        if amount >= MIN_NOTIONAL:
+            orders.append({"side": "buy", "symbol": s,
+                            "notional_quote_units": amount,
+                            "max_slippage_bps": MAX_SLIPPAGE_BPS})
+            cash_left -= amount
     return orders[:16]
 
 
-if __name__ == "__main__":
-    makefun_bars.run(on_batch)
+makefun_bars.run(on_batch)

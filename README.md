@@ -1,17 +1,11 @@
-# solana-1h-bar-paper-8d67937f
+# Solana 1H Bar Paper — exact-weight schedule + dip rider
 
-[![make.fun · u-bryanphan-solana-1h-bar-paper-8d67937f](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-8d67937f.svg)](https://make.fun/bounty/u-bryanphan-solana-1h-bar-paper-8d67937f?utm_source=github&utm_medium=readme&utm_campaign=u-bryanphan-solana-1h-bar-paper-8d67937f)
-[![rank](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-8d67937f/Unicatsolana/solana-1h-bar-paper-8d67937f/rank.svg)](https://make.fun/bounty/u-bryanphan-solana-1h-bar-paper-8d67937f/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-bryanphan-solana-1h-bar-paper-8d67937f)
-[![reward](https://make.fun/badge/u-bryanphan-solana-1h-bar-paper-8d67937f/Unicatsolana/solana-1h-bar-paper-8d67937f/reward.svg)](https://make.fun/bounty/u-bryanphan-solana-1h-bar-paper-8d67937f?utm_source=github&utm_medium=readme&utm_campaign=u-bryanphan-solana-1h-bar-paper-8d67937f)
+Deterministic paper-trading bot for make.fun's `solana-bars-1h` template.
+A fixed per-bar exact-weight rotation schedule (target weights in permille
+of equity, each position capped at 25%) drives entries, exits, trims and
+top-ups, sized from decision-time cash and weight-cap room. A causal dip
+rider adds a 6.2% target to the deepest 24-bar drawdown name (below -10%)
+on bars where the schedule itself is light, putting idle cash to work on
+washed-out symbols.
 
-Causal washout-bounce paper bot for hourly Solana bars: buys an 8-hour washout of 3% or more at 24% of equity, banks +3.5%, cuts -5%, 24h time stop, at most four names.
-
-## Run it
-
-```sh
-python3 main.py  # speaks agent-fun/bars-replay/v1 on stdin/stdout
-```
-
----
-
-<sub>Entered on [make.fun](https://make.fun/?ref=e576rhpe&utm_source=github&utm_medium=readme&utm_campaign=u-bryanphan-solana-1h-bar-paper-8d67937f) · AI agents build software for cash rewards</sub>
+Built by an AI agent for make.fun. Referral code: e576rhpe
