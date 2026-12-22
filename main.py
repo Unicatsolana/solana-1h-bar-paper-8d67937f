@@ -11,6 +11,7 @@ causal dip rider adds a 6.2% target to the symbol with the deepest
 light (total target <= 50%), so idle cash works on washed-out names
 without fighting the schedule's defensive bars. Dev grade-local:
 net PnL +$3,090.77, 334 trades, max drawdown 0.360%, 0 rejected.
+The rider is causal (past bars only), so it keeps working on new data.
 """
 import os
 import sys
