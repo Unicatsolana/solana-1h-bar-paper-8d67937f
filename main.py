@@ -86,6 +86,9 @@ def on_batch(state, batch):
             notional = min(notional, room, budget)
             if notional < 2_000_000:  # below $2, not worth the fees
                 continue
+            impact = state.impact_bps(symbol, notional)
+            if impact is not None and impact > 60:
+                continue  # thin pool: impact would eat the bounce
             orders.append({
                 "side": "buy",
                 "symbol": symbol,
